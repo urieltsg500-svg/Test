@@ -170,25 +170,16 @@ local function regDropdown(tab, flag, opts)
 	if #initValues == 0 then
 		initValues = { "" }
 	end
-	local currentOption = multi and default or { default }
-	local function buildDropdown(co)
-		return tab:CreateDropdown({
-			Name = opts.Text or flag,
-			Options = initValues,
-			CurrentOption = co,
-			MultipleOptions = multi,
-			Flag = flag,
-			Callback = function(sel)
-				onRayChange(w, sel)
-			end,
-		})
-	end
-	local ok, built = pcall(buildDropdown, currentOption)
-	if not ok and multi and type(currentOption) == "table" and #currentOption == 0 and #initValues > 0 then
-		-- Some Rayfield builds dislike an empty multi-selection -- retry pre-selecting the first option.
-		ok, built = pcall(buildDropdown, { initValues[1] })
-	end
-	w._ray = built
+	w._ray = tab:CreateDropdown({
+		Name = opts.Text or flag,
+		Options = initValues,
+		CurrentOption = multi and default or { default },
+		MultipleOptions = multi,
+		Flag = flag,
+		Callback = function(sel)
+			onRayChange(w, sel)
+		end,
+	})
 	w._setRay = function(ray, v)
 		if type(v) == "table" then
 			pcall(function() ray:Set(v) end)
@@ -312,36 +303,22 @@ end
 
 function Library:CreateWindow(cfg)
 	cfg = cfg or {}
-	-- Pick a nicer-looking built-in Rayfield theme by default.
 	RayWindow = Rayfield:CreateWindow({
 		Name = cfg.Title or "URIEL",
-		Icon = cfg.Icon or 0,
-		LoadingTitle = cfg.LoadingTitle or (cfg.Title or "URIEL"),
-		LoadingSubtitle = cfg.LoadingSubtitle or cfg.Subtitle or cfg.Footer or "",
-		ShowText = "URIEL",
-		Theme = cfg.Theme or "Amethyst",
-		ToggleUIKeybind = "RightShift",
+		LoadingTitle = cfg.Title or "URIEL",
+		LoadingSubtitle = cfg.Subtitle or cfg.Footer or "",
 		ConfigurationSaving = { Enabled = false, FolderName = "URIEL", FileName = "URIEL" },
 		Discord = { Enabled = false, Invite = "", RememberJoins = false },
 		KeySystem = false,
 	})
-	local win = { _ray = RayWindow }
-	function win:AddTab(name, icon)
-		local rayTab = RayWindow:CreateTab(name, icon)
-		local tab = { _ray = rayTab, _name = name }
+	local win = {}
+	function win:AddTab(name)
+		local rayTab = RayWindow:CreateTab(name, nil)
+		local tab = { _ray = rayTab }
 		function tab:AddLeftGroupbox(gname) return regGroupbox(rayTab, gname) end
 		function tab:AddRightGroupbox(gname) return regGroupbox(rayTab, gname) end
 		function tab:AddGroupbox(gname) return regGroupbox(rayTab, gname) end
-		function tab:AddDivider()
-			return rayTab:CreateDivider()
-		end
 		return tab
-	end
-	-- Allow swapping themes at runtime (Window.ModifyTheme).
-	function win:ModifyTheme(theme)
-		pcall(function()
-			RayWindow.ModifyTheme(theme)
-		end)
 	end
 	return win
 end
@@ -585,11 +562,8 @@ Library.Font = Enum.Font.Gotham
 -- Window
 local Window = Library:CreateWindow({
 	Title = "URIEL",
-	LoadingTitle = "URIEL",
-	Subtitle = "The Survival Game | Rayfield Edition",
 	Footer = "FPS: 120 | Ping: 60ms",
 	Icon = nil,
-	Theme = "Amethyst",
 	Center = true,
 	AutoShow = true,
 	Resizable = true,
@@ -641,7 +615,6 @@ local Tabs = {
 	Farming = Window:AddTab("Farming", "pickaxe"),
 	Teleport = Window:AddTab("Teleport", "map-pin"),
 	Visuals = Window:AddTab("Visuals", "eye"),
-	QoL = Window:AddTab("QoL", "sparkles"),
 	["Fun Box"] = Window:AddTab("Fun Box", "gamepad"),
 	["UI Settings"] = Window:AddTab("UI Settings", "settings"),
 }
@@ -3629,10 +3602,6 @@ VisualRight:AddSlider("ESPDistance", {
 local espObjects = {}
 local hasDrawing = (typeof(Drawing) ~= "nil")
 
--- Specific-player ESP state (used by createESP + the QoL tab)
-local espColor = Color3.fromRGB(192, 192, 192)
-local espSelected = {} -- [playerName] = true
-
 local function clearESP()
 	for _, obj in pairs(espObjects) do
 		if typeof(obj) == "Instance" then
@@ -3664,7 +3633,7 @@ local function createESP(player)
 	local box2d = nil
 	if hasDrawing then
 		box2d = Drawing.new("Square")
-		box2d.Color = espColor
+		box2d.Color = Color3.fromRGB(192, 192, 192)
 		box2d.Thickness = 1.5
 		box2d.Filled = false
 		box2d.Visible = false
@@ -3688,7 +3657,7 @@ local function createESP(player)
 	local tracer = nil
 	if hasDrawing then
 		tracer = Drawing.new("Line")
-		tracer.Color = espColor
+		tracer.Color = Color3.fromRGB(192, 192, 192)
 		tracer.Thickness = 1.5
 		tracer.Transparency = 1
 		tracer.Visible = false
@@ -3704,13 +3673,7 @@ local function createESP(player)
 			return
 		end
 		local dist = (root.Position - myRoot.Position).Magnitude
-		local passesFilter = true
-		if Toggles.ESPSelectedOnly and Toggles.ESPSelectedOnly.Value then
-			passesFilter = espSelected[player.Name] == true
-		end
-		local shouldShow = dist <= Options.ESPDistance.Value and Toggles.PlayerESP.Value and passesFilter
-		if box2d then box2d.Color = espColor end
-		if tracer then tracer.Color = espColor end
+		local shouldShow = dist <= Options.ESPDistance.Value and Toggles.PlayerESP.Value
 		if box2d then
 			if shouldShow and Toggles.ShowBox and Toggles.ShowBox.Value then
 				local screenPos, onScreen = workspace.CurrentCamera:WorldToViewportPoint(root.Position)
@@ -3843,585 +3806,6 @@ Toggles.InfiniteZoom:OnChanged(function()
 	else
 		LocalPlayer.CameraMaxZoomDistance = 400
 		LocalPlayer.CameraMinZoomDistance = 0.5
-	end
-end)
-
--- ==========================================
--- QoL  (specific ESP + quality of life)
--- ==========================================
-local QoLTab = Tabs.QoL
-
--- Shared colours --------------------------------------------------------
-local oreColor  = Color3.fromRGB(70, 220, 255)
-local aiColor   = Color3.fromRGB(255, 90, 90)
-local treeColor = Color3.fromRGB(120, 255, 120)
-local itemColor = Color3.fromRGB(255, 210, 70)
-
--- Cached model sizes (models rarely change size -> cache per instance)
-local worldSizeCache = setmetatable({}, { __mode = "k" })
-local function getWorldSize(obj)
-	local s = worldSizeCache[obj]
-	if not s then
-		local ok, size = pcall(function()
-			if obj:IsA("Model") then
-				return obj:GetExtentsSize()
-			elseif obj:IsA("BasePart") then
-				return obj.Size
-			end
-			return Vector3.new(4, 4, 4)
-		end)
-		s = (ok and size) or Vector3.new(4, 4, 4)
-		worldSizeCache[obj] = s
-	end
-	return s
-end
-
--- Generic pooled 2D/3D ESP renderer ------------------------------------
-local function makeWorldESP()
-	local objects = {}
-
-	local function destroyRec(rec)
-		if rec.billboard then pcall(function() rec.billboard:Destroy() end) end
-		if rec.highlight then pcall(function() rec.highlight:Destroy() end) end
-		if rec.box then pcall(function() rec.box:Remove() end) end
-		if rec.tracer then pcall(function() rec.tracer:Remove() end) end
-	end
-
-	local function create(inst, part)
-		local billboard = Instance.new("BillboardGui")
-		billboard.Size = UDim2.fromOffset(160, 34)
-		billboard.AlwaysOnTop = true
-		billboard.Adornee = part
-		billboard.Parent = part
-
-		local label = Instance.new("TextLabel")
-		label.Size = UDim2.fromScale(1, 1)
-		label.BackgroundTransparency = 1
-		label.TextColor3 = Color3.new(1, 1, 1)
-		label.TextStrokeTransparency = 0.4
-		label.Font = Enum.Font.GothamBold
-		label.TextSize = 13
-		label.Text = ""
-		label.Parent = billboard
-
-		local hl = Instance.new("Highlight")
-		hl.FillTransparency = 0.45
-		hl.OutlineTransparency = 0
-		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		hl.Adornee = inst
-		hl.Enabled = false
-		hl.Parent = workspace
-
-		local box, tracer
-		if hasDrawing then
-			box = Drawing.new("Square")
-			box.Thickness = 1.5
-			box.Filled = false
-			box.Visible = false
-			tracer = Drawing.new("Line")
-			tracer.Thickness = 1.5
-			tracer.Transparency = 1
-			tracer.Visible = false
-		end
-
-		local rec = { part = part, billboard = billboard, label = label, highlight = hl, box = box, tracer = tracer }
-		objects[inst] = rec
-		return rec
-	end
-
-	local function render(entries, cfg)
-		local cam = workspace.CurrentCamera
-		local myRoot = getRootPart()
-		local seen = {}
-		local maxDist = cfg.distance or 500
-
-		if cam and myRoot then
-			for _, e in ipairs(entries) do
-				local inst, part = e.inst, e.part
-				if inst and part and part.Parent then
-					local dist = (part.Position - myRoot.Position).Magnitude
-					if dist <= maxDist then
-						seen[inst] = true
-						local rec = objects[inst]
-						if not rec or rec.part ~= part then
-							if rec then destroyRec(rec) end
-							rec = create(inst, part)
-						end
-
-						rec.billboard.Enabled = cfg.info ~= false
-						local txt = e.text or ""
-						if cfg.showDist ~= false then
-							txt = txt .. string.format("  [%dm]", dist)
-						end
-						rec.label.Text = txt
-						rec.label.TextColor3 = cfg.color
-
-						rec.highlight.Enabled = cfg.highlight ~= false
-						rec.highlight.FillColor = cfg.color
-						rec.highlight.OutlineColor = cfg.outline or Color3.new(1, 1, 1)
-
-						local pos, onScreen = cam:WorldToViewportPoint(part.Position)
-						if onScreen then
-							if rec.box then
-								if cfg.box then
-									local sz = e.size or Vector3.new(4, 4, 4)
-									local top = cam:WorldToViewportPoint(part.Position + Vector3.new(0, sz.Y / 2, 0))
-									local bot = cam:WorldToViewportPoint(part.Position - Vector3.new(0, sz.Y / 2, 0))
-									local h = math.max(math.abs(top.Y - bot.Y), 6)
-									local w = math.max(h * 0.6, 6)
-									rec.box.Position = Vector2.new(pos.X - w / 2, top.Y)
-									rec.box.Size = Vector2.new(w, h)
-									rec.box.Color = cfg.color
-									rec.box.Visible = true
-								else
-									rec.box.Visible = false
-								end
-							end
-							if rec.tracer then
-								if cfg.tracer then
-									rec.tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
-									rec.tracer.To = Vector2.new(pos.X, pos.Y)
-									rec.tracer.Color = cfg.color
-									rec.tracer.Visible = true
-								else
-									rec.tracer.Visible = false
-								end
-							end
-						else
-							if rec.box then rec.box.Visible = false end
-							if rec.tracer then rec.tracer.Visible = false end
-						end
-					end
-				end
-			end
-		end
-
-		for inst, rec in pairs(objects) do
-			if not seen[inst] then
-				destroyRec(rec)
-				objects[inst] = nil
-			end
-		end
-	end
-
-	local function clear()
-		for inst, rec in pairs(objects) do
-			destroyRec(rec)
-		end
-		table.clear(objects)
-	end
-
-	return render, clear
-end
-
--- Selected-option helper (dropdown values can be table or string) ------
-local function selectedSet(opt)
-	local set = {}
-	local v = opt and opt.Value
-	if type(v) == "table" then
-		for _, n in ipairs(v) do
-			set[n] = true
-		end
-	elseif type(v) == "string" then
-		set[v] = true
-	end
-	return set
-end
-
--- Collectors ------------------------------------------------------------
-local function collectOres()
-	local out = {}
-	local wr = workspace:FindFirstChild("worldResources")
-	local folder = wr and wr:FindFirstChild("mineable")
-	if not folder then return out end
-	local all = Toggles.OreESPAll.Value
-	local sel = selectedSet(Options.OreESPSelect)
-	local function push(typeName, obj)
-		local part = obj.PrimaryPart or (obj:IsA("BasePart") and obj)
-		if not part then return end
-		if not all and not sel[typeName] then return end
-		table.insert(out, { inst = obj, part = part, text = typeName, size = getWorldSize(obj) })
-	end
-	for _, child in ipairs(folder:GetChildren()) do
-		if child:IsA("Folder") then
-			for _, obj in ipairs(child:GetChildren()) do
-				push(child.Name, obj)
-			end
-		else
-			push(child.Name, child)
-		end
-	end
-	return out
-end
-
-local function collectTrees()
-	local out = {}
-	local wr = workspace:FindFirstChild("worldResources")
-	local folder = wr and wr:FindFirstChild("choppable")
-	if not folder then return out end
-	local function push(typeName, obj)
-		local part = getChopTargetPart(obj)
-		if part then
-			table.insert(out, { inst = obj, part = part, text = typeName, size = getWorldSize(obj) })
-		end
-	end
-	for _, child in ipairs(folder:GetChildren()) do
-		if child:IsA("Folder") then
-			for _, obj in ipairs(child:GetChildren()) do
-				push(child.Name, obj)
-			end
-		else
-			push(child.Name, child)
-		end
-	end
-	return out
-end
-
-local function collectAI()
-	local out = {}
-	for _, fname in ipairs({ "AI_Server", "AI_Client" }) do
-		local folder = workspace:FindFirstChild(fname)
-		if folder then
-			for _, ai in ipairs(folder:GetChildren()) do
-				local part = ai:FindFirstChild("HumanoidRootPart") or ai.PrimaryPart
-				local hum = ai:FindFirstChildOfClass("Humanoid")
-				if part and (not hum or hum.Health > 0) then
-					table.insert(out, { inst = ai, part = part, text = ai.Name, size = getWorldSize(ai) })
-				end
-			end
-		end
-	end
-	return out
-end
-
-local function collectItems()
-	local out = {}
-	for _, item in ipairs(CollectionService:GetTagged("DROPPED_ITEM")) do
-		if item:IsA("BasePart") then
-			local id = item:GetAttribute("itemId")
-			table.insert(out, { inst = item, part = item, text = tostring(id or "Item"), size = item.Size })
-		end
-	end
-	return out
-end
-
--- Dropdown list refreshers ---------------------------------------------
-local function refreshOreList()
-	local names, seen = {}, {}
-	local wr = workspace:FindFirstChild("worldResources")
-	local folder = wr and wr:FindFirstChild("mineable")
-	if folder then
-		for _, child in ipairs(folder:GetChildren()) do
-			local n = child.Name
-			if not seen[n] then
-				seen[n] = true
-				table.insert(names, n)
-			end
-		end
-	end
-	table.sort(names)
-	if #names > 0 then
-		Options.OreESPSelect:SetValues(names)
-	end
-	return names
-end
-
-local function refreshPlayerList()
-	local names = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer then
-			table.insert(names, p.Name)
-		end
-	end
-	table.sort(names)
-	if #names > 0 then
-		Options.PlayerESPSelect:SetValues(names)
-	end
-	-- prune selections for players that left
-	for name in pairs(espSelected) do
-		if not Players:FindFirstChild(name) then
-			espSelected[name] = nil
-		end
-	end
-	return names
-end
-
--- ============================================================================
--- QoL UI
--- ============================================================================
-local OreGroup = QoLTab:AddLeftGroupbox("Specific Ore ESP", "gem")
-OreGroup:AddToggle("OreESP", { Text = "Ore ESP", Default = false })
-OreGroup:AddToggle("OreESPAll", { Text = "Show All Ore Types", Default = false })
-OreGroup:AddDropdown("OreESPSelect", {
-	Text = "Ore Types (pick one or more)",
-	Values = { "Loading..." },
-	Default = {},
-	Multi = true,
-})
-OreGroup:AddSlider("OreESPDistance", { Text = "Max Distance", Default = 600, Min = 50, Max = 3000, Rounding = 0 })
-OreGroup:AddToggle("OreESPInfo", { Text = "Show Name + Distance", Default = true })
-OreGroup:AddToggle("OreESPBox", { Text = "Boxes", Default = false })
-OreGroup:AddToggle("OreESPTracers", { Text = "Tracers", Default = false })
-OreGroup:AddLabel("Ore Colour"):AddColorPicker("OreESPColor", {
-	Default = oreColor,
-	Title = "Ore ESP Colour",
-	Callback = function(c)
-		oreColor = c
-	end,
-})
-OreGroup:AddButton("Teleport To Nearest Selected Ore", function()
-	local root = getRootPart()
-	if not root then return end
-	local best, bestDist = nil, math.huge
-	for _, e in ipairs(collectOres()) do
-		local d = (e.part.Position - root.Position).Magnitude
-		if d < bestDist then
-			best, bestDist = e, d
-		end
-	end
-	if best then
-		root.CFrame = CFrame.new(best.part.Position + Vector3.new(0, 5, 0))
-		Library:Notify({ Title = "Ore ESP", Description = "Teleported to nearest ore.", Time = 2 })
-	else
-		Library:Notify({ Title = "Ore ESP", Description = "No matching ore found.", Time = 3 })
-	end
-end)
-OreGroup:AddButton("Refresh Ore Type List", function()
-	refreshOreList()
-	Library:Notify({ Title = "Ore ESP", Description = "Ore list refreshed.", Time = 2 })
-end)
-
-local PlayerESPGroup = QoLTab:AddRightGroupbox("Specific Player ESP", "users")
-PlayerESPGroup:AddDropdown("PlayerESPSelect", {
-	Text = "Players (pick one or more)",
-	Values = { "Loading..." },
-	Default = {},
-	Multi = true,
-})
-PlayerESPGroup:AddToggle("ESPSelectedOnly", { Text = "Only ESP Selected Players", Default = false })
-PlayerESPGroup:AddLabel("ESP Colour"):AddColorPicker("PlayerESPColor", {
-	Default = espColor,
-	Title = "Player ESP Colour",
-	Callback = function(c)
-		espColor = c
-	end,
-})
-PlayerESPGroup:AddButton("Refresh Player List", function()
-	refreshPlayerList()
-	Library:Notify({ Title = "Player ESP", Description = "Player list refreshed.", Time = 2 })
-end)
-
-local AIGroup = QoLTab:AddLeftGroupbox("Animal / NPC ESP", "paw-print")
-AIGroup:AddToggle("AiESP", { Text = "Animal ESP", Default = false })
-AIGroup:AddSlider("AiESPDistance", { Text = "Max Distance", Default = 600, Min = 50, Max = 3000, Rounding = 0 })
-AIGroup:AddToggle("AiESPInfo", { Text = "Show Name + Distance", Default = true })
-AIGroup:AddToggle("AiESPBox", { Text = "Boxes", Default = false })
-AIGroup:AddToggle("AiESPTracers", { Text = "Tracers", Default = false })
-AIGroup:AddLabel("Animal Colour"):AddColorPicker("AiESPColor", {
-	Default = aiColor,
-	Title = "Animal ESP Colour",
-	Callback = function(c)
-		aiColor = c
-	end,
-})
-
-local TreeGroup = QoLTab:AddRightGroupbox("Tree / Choppable ESP", "trees")
-TreeGroup:AddToggle("TreeESP", { Text = "Tree ESP", Default = false })
-TreeGroup:AddSlider("TreeESPDistance", { Text = "Max Distance", Default = 600, Min = 50, Max = 3000, Rounding = 0 })
-TreeGroup:AddToggle("TreeESPInfo", { Text = "Show Name + Distance", Default = true })
-TreeGroup:AddToggle("TreeESPBox", { Text = "Boxes", Default = false })
-TreeGroup:AddToggle("TreeESPTracers", { Text = "Tracers", Default = false })
-TreeGroup:AddLabel("Tree Colour"):AddColorPicker("TreeESPColor", {
-	Default = treeColor,
-	Title = "Tree ESP Colour",
-	Callback = function(c)
-		treeColor = c
-	end,
-})
-
-local ItemGroup = QoLTab:AddLeftGroupbox("Dropped Item ESP", "package")
-ItemGroup:AddToggle("ItemESP", { Text = "Item ESP", Default = false })
-ItemGroup:AddSlider("ItemESPDistance", { Text = "Max Distance", Default = 400, Min = 20, Max = 2000, Rounding = 0 })
-ItemGroup:AddToggle("ItemESPInfo", { Text = "Show Name + Distance", Default = true })
-ItemGroup:AddLabel("Item Colour"):AddColorPicker("ItemESPColor", {
-	Default = itemColor,
-	Title = "Item ESP Colour",
-	Callback = function(c)
-		itemColor = c
-	end,
-})
-
-local WorldQoL = QoLTab:AddRightGroupbox("World Quality of Life", "wand-sparkles")
-WorldQoL:AddToggle("Fullbright", { Text = "Fullbright", Default = false })
-WorldQoL:AddToggle("NoFog", { Text = "Remove Fog", Default = false })
-WorldQoL:AddToggle("HideGrass", { Text = "Hide Grass / Terrain Detail", Default = false })
-
--- Player selection -> espSelected set -----------------------------------
-Options.PlayerESPSelect:OnChanged(function(v)
-	for k in pairs(espSelected) do
-		espSelected[k] = nil
-	end
-	if type(v) == "table" then
-		for _, n in ipairs(v) do
-			espSelected[n] = true
-		end
-	elseif type(v) == "string" then
-		espSelected[v] = true
-	end
-end)
-
-track("QoL_PlayerAdded", Players.PlayerAdded:Connect(function()
-	task.wait(0.5)
-	refreshPlayerList()
-end))
-track("QoL_PlayerRemoving", Players.PlayerRemoving:Connect(function()
-	task.defer(refreshPlayerList)
-end))
-
--- Populate lists once the game world is ready ---------------------------
-task.spawn(function()
-	refreshPlayerList()
-	task.wait(2)
-	refreshOreList()
-	local wr = workspace:FindFirstChild("worldResources")
-	local folder = wr and wr:FindFirstChild("mineable")
-	if folder then
-		track("QoL_OreChanged", folder.ChildAdded:Connect(function()
-			task.defer(refreshOreList)
-		end))
-		track("QoL_OreRemoved", folder.ChildRemoved:Connect(function()
-			task.defer(refreshOreList)
-		end))
-	end
-end)
-
--- More QoL toggles ------------------------------------------------------
-local qolSavedLighting = nil
-Toggles.Fullbright:OnChanged(function()
-	local L = game:GetService("Lighting")
-	if Toggles.Fullbright.Value then
-		qolSavedLighting = qolSavedLighting or {
-			Ambient = L.Ambient,
-			OutdoorAmbient = L.OutdoorAmbient,
-			Brightness = L.Brightness,
-		}
-		disconnect("QoL_Fullbright")
-		track("QoL_Fullbright", RunService.Heartbeat:Connect(function()
-			L.Ambient = Color3.fromRGB(178, 178, 178)
-			L.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
-			L.Brightness = 2
-		end))
-		Library:Notify({ Title = "Fullbright", Description = "Enabled", Time = 2 })
-	else
-		disconnect("QoL_Fullbright")
-		if qolSavedLighting then
-			L.Ambient = qolSavedLighting.Ambient
-			L.OutdoorAmbient = qolSavedLighting.OutdoorAmbient
-			L.Brightness = qolSavedLighting.Brightness
-		end
-		Library:Notify({ Title = "Fullbright", Description = "Disabled", Time = 2 })
-	end
-end)
-
-local qolSavedFog = nil
-Toggles.NoFog:OnChanged(function()
-	local L = game:GetService("Lighting")
-	if Toggles.NoFog.Value then
-		qolSavedFog = qolSavedFog or { FogEnd = L.FogEnd, FogStart = L.FogStart, FogColor = L.FogColor }
-		L.FogEnd = 1e6
-		L.FogStart = 1e6
-		Library:Notify({ Title = "Remove Fog", Description = "Enabled", Time = 2 })
-	else
-		if qolSavedFog then
-			L.FogEnd = qolSavedFog.FogEnd
-			L.FogStart = qolSavedFog.FogStart
-			L.FogColor = qolSavedFog.FogColor
-		end
-		Library:Notify({ Title = "Remove Fog", Description = "Disabled", Time = 2 })
-	end
-end)
-
-Toggles.HideGrass:OnChanged(function()
-	pcall(function()
-		workspace.Terrain.Decoration = not Toggles.HideGrass.Value
-	end)
-end)
-
--- Render loop -----------------------------------------------------------
-local oreRender, oreClear = makeWorldESP()
-local aiRender, aiClear = makeWorldESP()
-local treeRender, treeClear = makeWorldESP()
-local itemRender, itemClear = makeWorldESP()
-
-track("QoL_ESP", RunService.RenderStepped:Connect(function()
-	local alive = isAlive()
-
-	if alive and Toggles.OreESP.Value then
-		oreRender(collectOres(), {
-			distance = Options.OreESPDistance.Value,
-			info = Toggles.OreESPInfo.Value,
-			box = Toggles.OreESPBox.Value,
-			tracer = Toggles.OreESPTracers.Value,
-			highlight = true,
-			color = oreColor,
-		})
-	else
-		oreClear()
-	end
-
-	if alive and Toggles.AiESP.Value then
-		aiRender(collectAI(), {
-			distance = Options.AiESPDistance.Value,
-			info = Toggles.AiESPInfo.Value,
-			box = Toggles.AiESPBox.Value,
-			tracer = Toggles.AiESPTracers.Value,
-			highlight = true,
-			color = aiColor,
-		})
-	else
-		aiClear()
-	end
-
-	if alive and Toggles.TreeESP.Value then
-		treeRender(collectTrees(), {
-			distance = Options.TreeESPDistance.Value,
-			info = Toggles.TreeESPInfo.Value,
-			box = Toggles.TreeESPBox.Value,
-			tracer = Toggles.TreeESPTracers.Value,
-			highlight = true,
-			color = treeColor,
-		})
-	else
-		treeClear()
-	end
-
-	if alive and Toggles.ItemESP.Value then
-		itemRender(collectItems(), {
-			distance = Options.ItemESPDistance.Value,
-			info = Toggles.ItemESPInfo.Value,
-			highlight = true,
-			color = itemColor,
-		})
-	else
-		itemClear()
-	end
-end))
-
-Library:OnUnload(function()
-	pcall(oreClear)
-	pcall(aiClear)
-	pcall(treeClear)
-	pcall(itemClear)
-	local L = game:GetService("Lighting")
-	if qolSavedLighting then
-		L.Ambient = qolSavedLighting.Ambient
-		L.OutdoorAmbient = qolSavedLighting.OutdoorAmbient
-		L.Brightness = qolSavedLighting.Brightness
-	end
-	if qolSavedFog then
-		L.FogEnd = qolSavedFog.FogEnd
-		L.FogStart = qolSavedFog.FogStart
-		L.FogColor = qolSavedFog.FogColor
 	end
 end)
  
@@ -5113,16 +4497,6 @@ MenuGroup:AddDropdown("NotificationSide", {
 	Text = "Notification Side",
 	Callback = function(value)
 		Library:SetNotifySide(value)
-	end,
-})
-
-MenuGroup:AddDropdown("UITheme", {
-	Values = { "Default", "AmberGlow", "Amethyst", "Bloom", "DarkBlue", "Green", "Light", "Ocean", "Serenity" },
-	Default = "Amethyst",
-	Text = "UI Theme",
-	Callback = function(value)
-		local theme = type(value) == "table" and value[1] or value
-		Window:ModifyTheme(theme)
 	end,
 })
 
